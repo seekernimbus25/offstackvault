@@ -1,4 +1,5 @@
 import { Space_Grotesk } from 'next/font/google';
+import { Analytics } from '@vercel/analytics/next';
 import SiteFooter from './components/SiteFooter';
 import './globals.css';
 
@@ -30,6 +31,7 @@ export default function RootLayout({ children }) {
       <body className={spaceGrotesk.className}>
         {children}
         <SiteFooter />
+        <Analytics />
       </body>
     </html>
   );
