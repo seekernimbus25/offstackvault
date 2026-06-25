@@ -6,6 +6,7 @@ import {
   substackSessionCookieHeader,
   SUBSTACK_SESSION_REJECTED_MESSAGE,
 } from './substackSession.js';
+import { addBulkExportFrontmatter as addBulkExportFrontmatterCommon } from './bulkExportCommon.js';
 
 export { parseWindowPreloadsJson } from './substackPreloads.js';
 
@@ -22,7 +23,7 @@ function substackFetchInit(extraHeaders = {}) {
   return { headers: { ...SUBSTACK_BROWSER_HEADERS, ...extraHeaders } };
 }
 
-function extractPostSlugFromUrl(urlString) {
+export function extractPostSlugFromUrl(urlString) {
   try {
     const { pathname } = new URL(urlString);
     const m = pathname.match(/\/p\/([^/?#]+)/);
@@ -511,6 +512,7 @@ export async function exportBulkPostEntry(publicationUrl, sid, slug, options = {
   const wc = evaluateWordCountDiscrepancy(apiWordCount, bodyHtml);
 
   const meta = {
+    platform: 'substack',
     slug,
     title,
     body_html_chars: bodyHtmlChars,
@@ -529,23 +531,7 @@ export async function exportBulkPostEntry(publicationUrl, sid, slug, options = {
 }
 
 function addBulkExportFrontmatter(markdown, meta) {
-  const lines = [
-    '---',
-    `substackdownloader_slug: ${meta.slug}`,
-    `substackdownloader_body_html_chars: ${meta.body_html_chars}`,
-    `substackdownloader_markdown_chars: ${meta.markdown_total_chars}`,
-    `substackdownloader_export_status: ${meta.export_status}`,
-    `substackdownloader_short_body_warning: ${meta.short_body_warning}`,
-    `substackdownloader_api_word_count: ${meta.api_word_count ?? 'null'}`,
-    `substackdownloader_exported_body_word_count: ${meta.exported_body_word_count}`,
-    `substackdownloader_word_count_discrepancy: ${meta.word_count_discrepancy}`,
-    `substackdownloader_word_count_ratio: ${meta.word_count_ratio ?? 'null'}`,
-    `substackdownloader_html_body_fallback: ${meta.html_body_fallback ?? false}`,
-    `substackdownloader_browser_capture: ${meta.browser_capture ?? false}`,
-    '---',
-    '',
-  ];
-  return `${lines.join('\n')}${markdown}`;
+  return addBulkExportFrontmatterCommon(markdown, { ...meta, platform: meta.platform || 'substack' });
 }
 
 export async function fetchAllPosts(publicationUrl, sid, options = {}) {
@@ -627,6 +613,7 @@ export async function fetchAllPosts(publicationUrl, sid, options = {}) {
   return {
     entries,
     report: {
+      platform: 'substack',
       publication: hostname,
       posts_listed: posts.length,
       files_written: entries.length,

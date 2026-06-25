@@ -1,12 +1,11 @@
 /**
- * Validates URLs we fetch server-side. Substack uses *.substack.com and many publications
- * use custom domains (e.g. https://www.slowboring.com/). We allow HTTPS publication URLs
- * while blocking common SSRF targets (localhost, private IPs, link-local).
+ * Validates URLs we fetch server-side. Publications use custom domains and platform hosts.
+ * We allow HTTPS publication URLs while blocking common SSRF targets.
  *
  * @param {string} urlString
  * @returns {URL}
  */
-export function assertSafeSubstackTargetUrl(urlString) {
+export function assertSafeTargetUrl(urlString) {
   let parsed;
   try {
     parsed = new URL(urlString);
@@ -61,3 +60,6 @@ export function assertSafeSubstackTargetUrl(urlString) {
 
   return parsed;
 }
+
+/** @deprecated Use assertSafeTargetUrl */
+export const assertSafeSubstackTargetUrl = assertSafeTargetUrl;

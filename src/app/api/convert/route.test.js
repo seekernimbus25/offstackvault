@@ -1,13 +1,21 @@
 import { POST } from './route';
-import { fetchArticle } from '../../../lib/substack.js';
 
-jest.mock('../../../lib/substack.js', () => ({
-  fetchArticle: jest.fn(),
+const mockFetchArticle = jest.fn();
+
+jest.mock('@/lib/platform', () => ({
+  getSessionFromBody: (body) => body?.sid || body?.session || '',
+  resolvePlatformAdapter: () => ({
+    platform: 'substack',
+    adapter: {
+      id: 'substack',
+      fetchArticle: (...args) => mockFetchArticle(...args),
+    },
+  }),
 }));
 
 describe('POST /api/convert', () => {
   beforeEach(() => {
-    fetchArticle.mockReset();
+    mockFetchArticle.mockReset();
   });
 
   it('returns 400 when browserCapture is true without sid', async () => {
@@ -23,11 +31,11 @@ describe('POST /api/convert', () => {
     expect(res.status).toBe(400);
     const body = await res.json();
     expect(body.error).toMatch(/browserCapture|session cookie|connect\.sid/i);
-    expect(fetchArticle).not.toHaveBeenCalled();
+    expect(mockFetchArticle).not.toHaveBeenCalled();
   });
 
   it('returns browser_capture in JSON when fetchArticle sets it', async () => {
-    fetchArticle.mockResolvedValueOnce({
+    mockFetchArticle.mockResolvedValueOnce({
       markdown: '# Title',
       title: 'Title',
       warnings: null,
@@ -46,8 +54,9 @@ describe('POST /api/convert', () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.browser_capture).toBe(true);
+    expect(body.platform).toBe('substack');
     expect(body.markdown).toContain('Title');
-    expect(fetchArticle).toHaveBeenCalledWith('https://example.substack.com/p/foo', 'my-sid', {
+    expect(mockFetchArticle).toHaveBeenCalledWith('https://example.substack.com/p/foo', 'my-sid', {
       browserCapture: true,
     });
   });

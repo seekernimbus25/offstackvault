@@ -1,34 +1,41 @@
 import { NextResponse } from 'next/server';
-import {
-  fetchAllPosts,
-  addBulkExportFrontmatter,
-  BULK_SHORT_BODY_WARNING_THRESHOLD,
-} from '@/lib/substack';
 import archiver from 'archiver';
 import { toDocx, toPdf } from '@/lib/converters';
-import { assertSafeSubstackTargetUrl } from '@/lib/urlValidation';
+import { assertSafeTargetUrl } from '@/lib/urlValidation';
+import { getSessionFromBody, resolvePlatformAdapter } from '@/lib/platform';
+import { BULK_MANIFEST_FILENAME, LEGACY_MANIFEST_FILENAME } from '@/lib/bulkExportCommon';
 
 export const maxDuration = 300;
 
 export async function POST(request) {
-  const { url, sid, format = 'md', browserCapture = false, slugs = null } = await request.json();
+  const body = await request.json();
+  const { url, format = 'md', browserCapture = false, slugs = null, platform: platformOverride } =
+    body;
+  const session = getSessionFromBody(body);
+
   if (!url) {
     return NextResponse.json({ error: 'url is required' }, { status: 400 });
   }
-  if (slugs !== null && (!Array.isArray(slugs) || slugs.some((s) => typeof s !== 'string' || !s.trim()))) {
+  if (
+    slugs !== null &&
+    (!Array.isArray(slugs) || slugs.some((s) => typeof s !== 'string' || !s.trim()))
+  ) {
     return NextResponse.json({ error: 'slugs must be an array of non-empty strings' }, { status: 400 });
   }
 
   let hostname;
+  let adapter;
+  let platform;
   try {
-    const parsed = assertSafeSubstackTargetUrl(url);
+    const parsed = assertSafeTargetUrl(url);
     hostname = parsed.hostname;
+    ({ adapter, platform } = resolvePlatformAdapter(url, platformOverride));
   } catch (err) {
     return NextResponse.json({ error: err.message }, { status: 400 });
   }
 
   try {
-    const { entries, report } = await fetchAllPosts(url, sid, {
+    const { entries, report } = await adapter.fetchAllPosts(url, session || '', {
       browserCapture,
       slugs: Array.isArray(slugs) ? slugs : undefined,
     });
@@ -37,7 +44,7 @@ export async function POST(request) {
         {
           error:
             report.posts_listed === 0
-              ? 'No posts found — check the URL and your cookie'
+              ? 'No posts found — check the URL and your session token'
               : 'No article files could be exported — every per-post fetch failed. See response details.',
           report,
         },
@@ -46,10 +53,13 @@ export async function POST(request) {
     }
 
     const manifestPayload = {
-      manifest_version: 1,
+      manifest_version: 2,
       ...report,
-      threshold_short_body_html_chars: BULK_SHORT_BODY_WARNING_THRESHOLD,
+      threshold_short_body_html_chars: adapter.BULK_SHORT_BODY_WARNING_THRESHOLD,
     };
+
+    const productName =
+      platform === 'beehiiv' ? 'Substack and Beehiiv Downloader' : 'Substack and Beehiiv Downloader';
 
     const chunks = [];
     await new Promise((resolve, reject) => {
@@ -59,31 +69,29 @@ export async function POST(request) {
       archive.on('error', reject);
 
       (async () => {
-        archive.append(JSON.stringify(manifestPayload, null, 2), {
-          name: 'substackdownloader-export-manifest.json',
-        });
+        const manifestJson = JSON.stringify(manifestPayload, null, 2);
+        archive.append(manifestJson, { name: BULK_MANIFEST_FILENAME });
+        archive.append(manifestJson, { name: LEGACY_MANIFEST_FILENAME });
 
         const readme = [
-          'SubstackDownloader bulk export summary',
+          `${productName} bulk export summary`,
           '========================',
+          `Platform: ${platform}`,
           `Publication: ${report.publication}`,
           `Posts in feed: ${report.posts_listed}`,
           `Files written: ${report.files_written}`,
           `Per-post fetch failures: ${report.fetch_failures.length}`,
-          `Suspected incomplete / short / word-count mismatch (see manifest): ${report.suspected_incomplete.length}`,
-          `Word-count discrepancies only (Substack count vs body HTML): ${report.word_count_discrepancies.length}`,
+          `Suspected incomplete: ${report.suspected_incomplete.length}`,
           `Browser capture enabled: ${browserCapture}`,
           '',
-          'Open substackdownloader-export-manifest.json: suspected_incomplete, word_count_discrepancies, fetch_failures.',
-          'Browser capture is slower and may take many minutes for large archives.',
-          'Frontmatter: word_count_discrepancy / html_body_fallback (subscriber page used when longer than API).',
+          `Open ${BULK_MANIFEST_FILENAME} for fetch_failures and suspected_incomplete.`,
           '',
         ].join('\n');
         archive.append(readme, { name: 'EXPORT_README.txt' });
 
         for (const { filename, markdown, meta } of entries) {
           const rawMd =
-            format === 'md' ? addBulkExportFrontmatter(markdown, meta) : markdown;
+            format === 'md' ? adapter.addBulkExportFrontmatter(markdown, meta) : markdown;
 
           if (format === 'docx') {
             const buffer = await toDocx(filename.replace(/\.md$/, ''), markdown);
@@ -109,7 +117,7 @@ export async function POST(request) {
     return new NextResponse(zipBuffer, {
       headers: {
         'Content-Type': 'application/zip',
-        'Content-Disposition': `attachment; filename="substackdownloader-${hostname}.zip"`,
+        'Content-Disposition': `attachment; filename="newsletterdownloader-${hostname}.zip"`,
       },
     });
   } catch (err) {

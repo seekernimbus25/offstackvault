@@ -673,10 +673,13 @@
 .guideScreenshot {
   display: block;
   width: 100%;
+  min-height: 140px;
   margin: 10px 0 4px;
   border-radius: 8px;
   border: 1.5px solid #e4e2dc;
   overflow: hidden;
+  object-fit: contain;
+  background: #f8f7f4;
 }
 
 .guideScreenshotCaption {

@@ -1,15 +1,22 @@
 import { POST } from './route';
-import { addBulkExportFrontmatter, exportBulkPostEntry } from '@/lib/substack';
 
-jest.mock('@/lib/substack', () => ({
+const mockAdapter = {
+  id: 'substack',
   addBulkExportFrontmatter: jest.fn((md, meta) => `---\n${meta?.title || ''}\n---\n${md}`),
   exportBulkPostEntry: jest.fn(),
+};
+
+jest.mock('@/lib/platform', () => ({
+  getSessionFromBody: (body) => body?.sid || body?.session || '',
+  resolvePlatformAdapter: () => ({ platform: 'substack', adapter: mockAdapter }),
 }));
 
 describe('POST /api/bulk/export-one', () => {
   beforeEach(() => {
-    exportBulkPostEntry.mockReset();
-    addBulkExportFrontmatter.mockImplementation((md, meta) => `---\n${meta?.title || ''}\n---\n${md}`);
+    mockAdapter.exportBulkPostEntry.mockReset();
+    mockAdapter.addBulkExportFrontmatter.mockImplementation(
+      (md, meta) => `---\n${meta?.title || ''}\n---\n${md}`
+    );
   });
 
   it('returns 400 when slug missing', async () => {
@@ -22,11 +29,11 @@ describe('POST /api/bulk/export-one', () => {
     };
     const res = await POST(req);
     expect(res.status).toBe(400);
-    expect(exportBulkPostEntry).not.toHaveBeenCalled();
+    expect(mockAdapter.exportBulkPostEntry).not.toHaveBeenCalled();
   });
 
   it('returns markdown with frontmatter', async () => {
-    exportBulkPostEntry.mockResolvedValueOnce({
+    mockAdapter.exportBulkPostEntry.mockResolvedValueOnce({
       filename: '2024-01-01-a.md',
       markdown: '# Hi',
       meta: { title: 'Hi' },
@@ -44,7 +51,8 @@ describe('POST /api/bulk/export-one', () => {
     const body = await res.json();
     expect(body.filename).toBe('2024-01-01-a.md');
     expect(body.markdown).toContain('Hi');
-    expect(exportBulkPostEntry).toHaveBeenCalledWith(
+    expect(body.platform).toBe('substack');
+    expect(mockAdapter.exportBulkPostEntry).toHaveBeenCalledWith(
       'https://example.substack.com',
       's',
       'a',

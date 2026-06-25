@@ -5,7 +5,7 @@ export default function SiteHeader() {
     <header className="siteHeader">
       <div className="siteHeaderInner">
         <Link href="/" className="siteHeaderBrand" aria-label="Go to homepage">
-          <span className="siteHeaderBrandMain">Substack</span>
+          <span className="siteHeaderBrandMain">Substack &amp; Beehiiv</span>
           <span className="siteHeaderBrandAccent">Downloader</span>
         </Link>
         <div className="siteHeaderRight">

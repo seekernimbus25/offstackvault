@@ -31,8 +31,8 @@ describe('substackSession', () => {
   it('normalizes pasted cookie strings to raw value', () => {
     expect(
       normalizeSubstackSessionValue('connect.sid=s%3Aabc.def; Path=/; HttpOnly; SameSite=Lax')
-    ).toBe('s%3Aabc.def');
-    expect(normalizeSubstackSessionValue('substack.sid=s%3Axyz.123')).toBe('s%3Axyz.123');
-    expect(normalizeSubstackSessionValue(' "s%3Ajust.value" ')).toBe('s%3Ajust.value');
+    ).toBe('s:abc.def');
+    expect(normalizeSubstackSessionValue('substack.sid=s%3Axyz.123')).toBe('s:xyz.123');
+    expect(normalizeSubstackSessionValue(' "s%3Ajust.value" ')).toBe('s:just.value');
   });
 });

@@ -1,10 +1,19 @@
-# SubstackDownloader
+# Substack and Beehiiv Downloader
 
-Save Substack posts in formats you can read anytime.
+Save Substack and Beehiiv posts in formats you can read anytime.
 
-SubstackDownloader helps writers, researchers, and readers keep their subscribed articles easy to access, so they can read whenever they want.
+Works with public posts and **subscriber content** you paste a session token for (no password, no server-side storage).
 
-## Why SubstackDownloader
+## Platforms
+
+| Platform | Session token | Single post | Bulk list |
+|----------|---------------|-------------|-----------|
+| **Substack** | `substack.sid` or `connect.sid` | API + HTML | `GET /api/v1/posts` |
+| **Beehiiv** | `token` JWT on publication domain | `POST /post_meta_information` | `GET /posts?...&_data=routes/__loaders/posts` |
+
+For **custom domains** (e.g. `growthunhinged.com`), pick **Beehiiv** or **Substack** in the UI.
+
+## Why use it
 
 - Export a **single article** as a `.md` file
 - Export **entire publications** as a ZIP of Markdown files
@@ -42,7 +51,18 @@ Substack uses different cookie names depending on the site:
 1. Sign in to the publication in your browser.
 2. Open DevTools (`Ctrl+Shift+I`) → **Application** → **Cookies** → select the site you’re using.
 3. Copy the **value** of `substack.sid` or `connect.sid` (whichever exists for that site).
-4. Paste it into **Connect Substack** in SubstackDownloader.
+4. Paste it into **Sign in** in the app.
+
+### Beehiiv
+
+1. Sign in on the publication site (e.g. `https://www.growthunhinged.com`).
+2. DevTools → **Application** → **Cookies** → select that domain.
+3. Copy the **`token`** cookie value (JWT starting with `eyJ`).
+4. For custom domains, select **Beehiiv** in the platform dropdown.
+
+```bash
+npm run session:dump-beehiiv -- https://www.growthunhinged.com
+```
 
 ## Run Locally
 
@@ -81,5 +101,5 @@ Deploy on [Vercel](https://vercel.com) by importing this repository.
 
 ## Responsible Use
 
-- SubstackDownloader is not affiliated with Substack.
+- Substack and Beehiiv Downloader is not affiliated with Substack or Beehiiv.
 - Export only content you are legally and ethically authorized to access.

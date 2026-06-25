@@ -8,7 +8,14 @@ import {
   supportsFolderExport,
   writeTextFileToDirectory,
 } from '@/lib/bulkFolderExport';
-import { getConnectModalHints } from '@/lib/substackConnectUi';
+import {
+  apiPlatformParam,
+  clearStoredSession,
+  detectPlatform,
+  getConnectModalHints,
+  readStoredSession,
+  writeStoredSession,
+} from '@/lib/platformClient';
 import styles from './page.module.css';
 
 const FORMAT_LABELS = { md: 'Markdown', docx: 'DOCX', pdf: 'PDF' };
@@ -28,6 +35,10 @@ export default function Home() {
   const [sidModalSection, setSidModalSection] = useState('paste');
   const [format, setFormat] = useState('md');
   const [browserCapture, setBrowserCapture] = useState(false);
+  const [platformChoice, setPlatformChoice] = useState(null);
+  const [platformDetecting, setPlatformDetecting] = useState(false);
+  const [sessionPlatform, setSessionPlatform] = useState(null);
+  const [accessLevel, setAccessLevel] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [singleConvertWarning, setSingleConvertWarning] = useState(null);
@@ -46,13 +57,77 @@ export default function Home() {
   const folderAbortRef = useRef(null);
 
   useEffect(() => {
-    const savedSid = window.sessionStorage.getItem('substackdownloader.sid');
-    if (savedSid) {
-      setSid(savedSid);
+    const stored = readStoredSession();
+    if (stored?.token) {
+      setSid(stored.token);
+      setSessionPlatform(stored.platform);
+      if (stored.platform === 'substack' || stored.platform === 'beehiiv') {
+        setPlatformChoice(stored.platform);
+      }
       setSidConnected(true);
       setSidMessage('You\'re signed in for this tab.');
     }
   }, []);
+
+  function platformForUrl(targetUrl) {
+    return apiPlatformParam(targetUrl, sessionPlatform, platformChoice);
+  }
+
+  function sessionLabelForUrl(targetUrl) {
+    const trimmed = targetUrl?.trim() || '';
+    const fromHost = trimmed ? detectPlatform(trimmed, null) : null;
+    if (fromHost === 'beehiiv') return 'Beehiiv';
+    if (fromHost === 'substack') return 'Substack';
+
+    const resolved = trimmed
+      ? platformForUrl(trimmed)
+      : sessionPlatform || platformChoice;
+    if (resolved === 'beehiiv') return 'Beehiiv';
+    if (resolved === 'substack') return 'Substack';
+    return 'your newsletter';
+  }
+
+  function needsPlatformPicker(targetUrl) {
+    return Boolean(targetUrl?.trim()) && !detectPlatform(targetUrl, null);
+  }
+
+  const activeUrl = tab === 'single' ? url : pubUrl;
+  const hostnamePlatform = activeUrl?.trim() ? detectPlatform(activeUrl, null) : null;
+  const showPlatformPicker = needsPlatformPicker(activeUrl);
+
+  useEffect(() => {
+    const target = activeUrl.trim();
+    if (!target || hostnamePlatform) {
+      setPlatformDetecting(false);
+      return undefined;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setPlatformDetecting(true);
+      try {
+        const res = await fetch('/api/detect-platform', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: target }),
+        });
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        if (data.platform === 'substack' || data.platform === 'beehiiv') {
+          setPlatformChoice(data.platform);
+        }
+      } catch {
+        // keep current selection
+      } finally {
+        if (!cancelled) setPlatformDetecting(false);
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [activeUrl, hostnamePlatform]);
 
   useEffect(() => {
     setFolderApiSupported(supportsFolderExport());
@@ -93,8 +168,10 @@ export default function Home() {
     setSid('');
     setSidDraft('');
     setSidConnected(false);
+    setSessionPlatform(null);
+    setAccessLevel(null);
     setSidMessage('Signed out. Connect again to access paid posts.');
-    window.sessionStorage.removeItem('substackdownloader.sid');
+    clearStoredSession();
   }
 
   async function connectSid() {
@@ -110,10 +187,19 @@ export default function Home() {
       setShowConnectModal(false);
       setSidMessage('Saved. Add an article or publication URL next; we will validate when you load or download.');
       if (rememberSid) {
-        window.sessionStorage.setItem('substackdownloader.sid', sidDraft);
+        writeStoredSession({
+          platform: platformForUrl(validationUrl) || platformChoice,
+          token: sidDraft,
+        });
       } else {
-        window.sessionStorage.removeItem('substackdownloader.sid');
+        clearStoredSession();
       }
+      return;
+    }
+
+    const platform = platformForUrl(validationUrl);
+    if (!platform) {
+      setSidMessage('Select Substack or Beehiiv above, then try again.');
       return;
     }
 
@@ -123,19 +209,30 @@ export default function Home() {
       const res = await fetch('/api/validate-sid', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: validationUrl, sid: sidDraft }),
+        body: JSON.stringify({
+          url: validationUrl,
+          sid: sidDraft,
+          session: sidDraft,
+          platform,
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not validate session');
 
       setSid(sidDraft);
       setSidConnected(true);
+      setSessionPlatform(platform);
+      setAccessLevel(data.access || 'token_saved');
       setShowConnectModal(false);
-      setSidMessage('Connected. You can now access paid posts.');
+      setSidMessage(
+        data.access === 'paid_confirmed'
+          ? `Connected with premium access (${platform === 'beehiiv' ? 'Beehiiv' : 'Substack'}).`
+          : 'Token saved. You can now access subscriber content.'
+      );
       if (rememberSid) {
-        window.sessionStorage.setItem('substackdownloader.sid', sidDraft);
+        writeStoredSession({ platform, token: sidDraft });
       } else {
-        window.sessionStorage.removeItem('substackdownloader.sid');
+        clearStoredSession();
       }
     } catch (err) {
       setSidConnected(false);
@@ -156,7 +253,14 @@ export default function Home() {
       const res = await fetch('/api/convert', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url, sid: sid || '', format, browserCapture }),
+        body: JSON.stringify({
+          url,
+          sid: sid || '',
+          session: sid || '',
+          format,
+          browserCapture,
+          platform: platformForUrl(url),
+        }),
       });
 
       let blob;
@@ -177,11 +281,10 @@ export default function Home() {
           );
         }
         blob = new Blob([data.markdown], { type: 'text/markdown' });
-        const slug = (data.title || 'article')
+        filename = data.filename || `${(data.title || 'article')
           .replace(/[^a-z0-9]+/gi, '-')
           .toLowerCase()
-          .replace(/^-|-$/g, '');
-        filename = `${slug}.md`;
+          .replace(/^-|-$/g, '')}.md`;
       } else {
         if (!res.ok) {
           const data = await res.json();
@@ -236,7 +339,15 @@ export default function Home() {
       const res = await fetch('/api/convert-all', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: pubUrl, sid, format: 'md', browserCapture, slugs }),
+        body: JSON.stringify({
+          url: pubUrl,
+          sid,
+          session: sid,
+          format: 'md',
+          browserCapture,
+          slugs,
+          platform: platformForUrl(pubUrl),
+        }),
       });
       if (!res.ok) {
         let message = `Server error: ${res.status}`;
@@ -276,10 +387,18 @@ export default function Home() {
       const listRes = await fetch('/api/bulk/list-posts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: pubUrl, sid }),
+        body: JSON.stringify({
+          url: pubUrl,
+          sid,
+          session: sid,
+          platform: platformForUrl(pubUrl),
+        }),
       });
       const listData = await listRes.json();
       if (!listRes.ok) throw new Error(listData.error || 'Failed to list posts');
+      if (listData.list_note) {
+        setSidMessage(listData.list_note);
+      }
       setBulkPosts(listData.posts || []);
       setSelectedSlugs(new Set((listData.posts || []).map((p) => p.slug)));
       setBulkPostsLoadedForUrl(pubUrl);
@@ -402,12 +521,15 @@ export default function Home() {
           body: JSON.stringify({
             url: pubUrl,
             sid,
+            session: sid,
             slug: post.slug,
             browserCapture,
+            platform: platformForUrl(pubUrl),
             listPost: {
               slug: post.slug,
               title: post.title,
               post_date: post.post_date,
+              post_id: post.post_id,
             },
           }),
           signal,
@@ -450,21 +572,21 @@ export default function Home() {
       };
       await writeTextFileToDirectory(
         dirHandle,
-        'substackdownloader-export-manifest.json',
+        'downloader-export-manifest.json',
         JSON.stringify(manifest, null, 2)
       );
       const readme = [
-        'SubstackDownloader — bulk export',
+        'Substack and Beehiiv Downloader — bulk export',
         '',
         `Publication: ${publication}`,
         `Exported (UTC): ${manifest.exportedAt}`,
         '',
         `Written: ${written}  Skipped (already present): ${skipped}  Failed: ${failed}  Total listed: ${total}`,
         '',
-        'This folder contains Markdown files plus substackdownloader-export-manifest.json with per-post status.',
+        'This folder contains Markdown files plus downloader-export-manifest.json with per-post status.',
         'Re-run export with "Skip existing files" to resume after an interrupted download.',
         '',
-        'SubstackDownloader is not affiliated with Substack.',
+        'Not affiliated with Substack or Beehiiv.',
       ].join('\n');
       await writeTextFileToDirectory(dirHandle, 'EXPORT_README.txt', readme);
 
@@ -529,7 +651,7 @@ export default function Home() {
         <div className={styles.contentMax}>
           <div className={styles.logo}>
             <Link href="/" aria-label="Go to homepage">
-              <span className={styles.logoOff}>Substack</span>
+              <span className={styles.logoOff}>Substack &amp; Beehiiv</span>
               <span className={styles.logoStack}>Downloader</span>
             </Link>
           </div>
@@ -544,16 +666,15 @@ export default function Home() {
 
       <div className={styles.mainColumn}>
       <section className={styles.hero}>
-        <p className={styles.eyebrow}>SubstackDownloader</p>
+        <p className={styles.eyebrow}>Substack and Beehiiv Downloader</p>
         <h1 className={styles.headline}>
           Read your articles,
           <br />
           <span className={styles.underlined}>anytime</span> you want.
         </h1>
         <p className={styles.desc}>
-          Download any Substack article as <strong>Markdown, DOCX, or PDF</strong> for
-          public posts or paywalled content you subscribe to, so your reading is always available
-          when you need it.
+          Download Substack and Beehiiv articles as <strong>Markdown, DOCX, or PDF</strong> for
+          public posts or paywalled content you subscribe to.
         </p>
       </section>
 
@@ -572,6 +693,43 @@ export default function Home() {
             Publication Download
           </button>
         </div>
+
+        {showPlatformPicker && (
+          <div className={styles.form} style={{ marginBottom: '1rem' }}>
+            <p className={styles.fieldLabel} id="platform-choice-label">
+              Platform
+            </p>
+            <div
+              className={styles.formatToggle}
+              role="radiogroup"
+              aria-labelledby="platform-choice-label"
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={platformChoice === 'substack'}
+                className={`${styles.formatBtn} ${platformChoice === 'substack' ? styles.formatBtnActive : ''}`}
+                onClick={() => setPlatformChoice('substack')}
+              >
+                Substack
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={platformChoice === 'beehiiv'}
+                className={`${styles.formatBtn} ${platformChoice === 'beehiiv' ? styles.formatBtnActive : ''}`}
+                onClick={() => setPlatformChoice('beehiiv')}
+              >
+                Beehiiv
+              </button>
+            </div>
+            <p className={styles.hint}>
+              {platformDetecting
+                ? 'Detecting platform from the URL…'
+                : 'Custom domain detected — we auto-select when possible. Tap to override.'}
+            </p>
+          </div>
+        )}
 
         {tab === 'single' ? (
           <form className={styles.form} onSubmit={handleSingle}>
@@ -592,11 +750,13 @@ export default function Home() {
             <div className={styles.connectRow}>
               <div className={styles.connectState}>
                 <span className={sidConnected ? styles.dotConnected : styles.dotDisconnected} />
-                {sidConnected ? 'Signed in to Substack' : 'Not signed in'}
+                {sidConnected
+                  ? `Signed in${accessLevel === 'paid_confirmed' ? ' (premium)' : ''}`
+                  : 'Not signed in'}
               </div>
               <div className={styles.connectActions}>
                 <button className={styles.btnSecondary} type="button" onClick={openConnectModal}>
-                  {sidConnected ? 'Reconnect' : 'Sign in to Substack'}
+                  {sidConnected ? 'Reconnect' : `Sign in to ${sessionLabelForUrl(url || pubUrl)}`}
                 </button>
                 {sidConnected && (
                   <button className={styles.btnGhost} type="button" onClick={disconnectSid}>
@@ -648,11 +808,13 @@ export default function Home() {
             <div className={styles.connectRow}>
               <div className={styles.connectState}>
                 <span className={sidConnected ? styles.dotConnected : styles.dotDisconnected} />
-                {sidConnected ? 'Signed in to Substack' : 'Not signed in'}
+                {sidConnected
+                  ? `Signed in${accessLevel === 'paid_confirmed' ? ' (premium)' : ''}`
+                  : 'Not signed in'}
               </div>
               <div className={styles.connectActions}>
                 <button className={styles.btnSecondary} type="button" onClick={openConnectModal}>
-                  {sidConnected ? 'Reconnect' : 'Sign in to Substack'}
+                  {sidConnected ? 'Reconnect' : `Sign in to ${sessionLabelForUrl(url || pubUrl)}`}
                 </button>
                 {sidConnected && (
                   <button className={styles.btnGhost} type="button" onClick={disconnectSid}>
@@ -845,7 +1007,7 @@ export default function Home() {
           <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
             <h2 className={styles.modalTitle}>Sign in to access your paid posts</h2>
             <p className={styles.modalLead}>
-              We never ask for your Substack password. Instead, you copy a login token from your
+              We never ask for your newsletter password. Instead, you copy a login token from your
               browser and paste it here — that&apos;s all we need to prove you&apos;re a subscriber.
             </p>
             <div
@@ -886,13 +1048,19 @@ export default function Home() {
               <div className={styles.modalSectionBody}>
                 <p className={styles.modalCallout}>
                   <strong>Why can&apos;t I just log in here?</strong> For your security, your
-                  browser prevents this site from seeing what happens on Substack&apos;s site. So
-                  you sign into Substack separately in another tab, then copy a login token and
-                  paste it here — that&apos;s all we need.
+                  browser prevents this site from seeing what happens on the publication&apos;s
+                  site. You sign in separately in another tab, then copy a login token and paste it
+                  here.
                 </p>
                 {(() => {
                   const validationUrlForConnect = pubUrl || url;
-                  const connectHints = getConnectModalHints(validationUrlForConnect);
+                  const connectPlatform =
+                    platformForUrl(validationUrlForConnect) || platformChoice;
+                  const connectHints = getConnectModalHints(
+                    validationUrlForConnect,
+                    connectPlatform
+                  );
+                  const isBeehiiv = connectPlatform === 'beehiiv';
                   return (
                     <>
                       {!validationUrlForConnect?.trim() && (
@@ -944,28 +1112,50 @@ export default function Home() {
                       )}
                       <ol className={styles.modalSteps}>
                         <li>
-                          Use the buttons above to open Substack and sign in until you can see your
-                          subscriber content.
+                          Use the buttons above to open {isBeehiiv ? 'the publication' : 'Substack'}{' '}
+                          and sign in until you can see your subscriber content.
                         </li>
                         <li>
-                          In that tab, open your browser&apos;s developer tools: press{' '}
-                          <strong>Ctrl+Shift+I</strong> (or right-click the page → Inspect), then click
-                          the <strong>Application</strong> tab at the top of the DevTools panel.
-                          <img
-                            src="/guide/devtools-open.png"
-                            alt="DevTools open showing Application → Cookies with connect.sid highlighted"
-                            className={styles.guideScreenshot}
-                          />
-                          In the left sidebar, click <strong>Cookies</strong>, then select the
-                          Substack domain. Find the row named{' '}
-                          <code className={styles.inlineCode}>connect.sid</code> and copy its{' '}
-                          <strong>Value</strong>.
-                          The value should start with{' '}
-                          <code className={styles.inlineCode}>s:</code> — for example{' '}
-                          <code className={styles.inlineCode}>s:S0meLongValue…</code>. If it
-                          starts with <code className={styles.inlineCode}>s%3A</code> instead,
-                          your browser is showing the URL-encoded form — paste it anyway, we
-                          decode it automatically.
+                          {isBeehiiv ? (
+                            <>
+                              In that tab, open your browser&apos;s developer tools: press{' '}
+                              <strong>Ctrl+Shift+I</strong> (or right-click the page → Inspect), then
+                              click the <strong>Application</strong> tab at the top of the DevTools
+                              panel.
+                              <img
+                                src="/guide/beehiiv-token-cookie.png"
+                                alt="DevTools open showing Application → Cookies with token JWT highlighted"
+                                className={styles.guideScreenshot}
+                              />
+                              In the left sidebar, click <strong>Cookies</strong>, then select the
+                              publication domain. Find the row named{' '}
+                              <code className={styles.inlineCode}>token</code> and copy its{' '}
+                              <strong>Value</strong>. The value is a JWT starting with{' '}
+                              <code className={styles.inlineCode}>eyJ</code> — for example{' '}
+                              <code className={styles.inlineCode}>eyJhbGciOiJIUzI1NiIs…</code>.
+                            </>
+                          ) : (
+                            <>
+                              In that tab, open your browser&apos;s developer tools: press{' '}
+                              <strong>Ctrl+Shift+I</strong> (or right-click the page → Inspect), then
+                              click the <strong>Application</strong> tab at the top of the DevTools
+                              panel.
+                              <img
+                                src="/guide/devtools-open.png"
+                                alt="DevTools open showing Application → Cookies with connect.sid highlighted"
+                                className={styles.guideScreenshot}
+                              />
+                              In the left sidebar, click <strong>Cookies</strong>, then select the
+                              Substack domain. Find the row named{' '}
+                              <code className={styles.inlineCode}>connect.sid</code> and copy its{' '}
+                              <strong>Value</strong>. The value should start with{' '}
+                              <code className={styles.inlineCode}>s:</code> — for example{' '}
+                              <code className={styles.inlineCode}>s:S0meLongValue…</code>. If it
+                              starts with <code className={styles.inlineCode}>s%3A</code> instead,
+                              your browser is showing the URL-encoded form — paste it anyway, we
+                              decode it automatically.
+                            </>
+                          )}
                         </li>
                         <li>Paste that value into the field below and click Connect.</li>
                       </ol>
@@ -987,7 +1177,11 @@ export default function Home() {
               onChange={(e) => setSidDraft(e.target.value)}
             />
             {(() => {
-              const connectHints = getConnectModalHints(pubUrl || url);
+              const validationUrlForHint = pubUrl || url;
+              const connectHints = getConnectModalHints(
+                validationUrlForHint,
+                platformForUrl(validationUrlForHint) || platformChoice
+              );
               if (!connectHints || connectHints.isSubstackHost) return null;
               return (
                 <p className={styles.hint}>
@@ -1031,8 +1225,8 @@ export default function Home() {
           How it works
         </h2>
         <p className={styles.featuresLead}>
-          SubstackDownloader helps you keep your subscribed reading easy to access: paste a URL,
-          pick a format, and save posts to read whenever you want.
+          Substack and Beehiiv Downloader helps you keep subscribed reading easy to access: paste a
+          URL, pick a format, and save posts offline.
         </p>
 
         <ul className={styles.featureList}>
@@ -1041,9 +1235,9 @@ export default function Home() {
             <div>
               <h3 className={styles.featureItemTitle}>Single article</h3>
               <p className={styles.featureItemText}>
-                Paste any Substack article URL (<code className={styles.inlineCode}>substack.com</code>{' '}
-                or a custom domain like <code className={styles.inlineCode}>slowboring.com</code>
-                ),
+                Paste any Substack or Beehiiv article URL (
+                <code className={styles.inlineCode}>substack.com</code>,{' '}
+                <code className={styles.inlineCode}>beehiiv.com</code>, or a custom domain),
                 choose <strong>Markdown</strong>, <strong>DOCX</strong>, or <strong>PDF</strong>, then
                 download. Public posts work without signing in.
               </p>
@@ -1054,10 +1248,10 @@ export default function Home() {
             <div>
               <h3 className={styles.featureItemTitle}>Paywalled posts</h3>
               <p className={styles.featureItemText}>
-                Click <strong>Sign in to Substack</strong> and follow the steps to prove you&apos;re
-                a subscriber. We never ask for your password — only a login token copied from your
-                own browser. It is never stored on our servers and is only used for the downloads
-                you trigger.
+                Click <strong>Sign in</strong> and paste your session token from the browser.
+                Substack: <code className={styles.inlineCode}>connect.sid</code> or{' '}
+                <code className={styles.inlineCode}>substack.sid</code>. Beehiiv:{' '}
+                <code className={styles.inlineCode}>token</code> JWT on the publication domain.
               </p>
             </div>
           </li>
@@ -1081,7 +1275,7 @@ export default function Home() {
               <p className={styles.featureItemText}>
                 Your login token is only kept in <strong>this browser tab</strong> until you sign
                 out or close it. Only download content you have a subscription to access.
-                Not affiliated with Substack.
+                Not affiliated with Substack or Beehiiv.
               </p>
             </div>
           </li>

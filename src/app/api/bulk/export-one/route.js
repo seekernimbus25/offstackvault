@@ -1,33 +1,39 @@
 import { NextResponse } from 'next/server';
-import { addBulkExportFrontmatter, exportBulkPostEntry } from '@/lib/substack';
-import { assertSafeSubstackTargetUrl } from '@/lib/urlValidation';
+import { assertSafeTargetUrl } from '@/lib/urlValidation';
+import { getSessionFromBody, resolvePlatformAdapter } from '@/lib/platform';
 
 /** Per-article work can be slow when browser capture is on. */
 export const maxDuration = 300;
 
 export async function POST(request) {
-  const { url, sid, slug, browserCapture = false, listPost = null } = await request.json();
+  const body = await request.json();
+  const { url, slug, browserCapture = false, listPost = null, platform: platformOverride } = body;
+  const session = getSessionFromBody(body);
+
   if (!url || !slug) {
     return NextResponse.json({ error: 'url and slug are required' }, { status: 400 });
   }
 
+  let adapter;
   try {
-    assertSafeSubstackTargetUrl(url);
+    assertSafeTargetUrl(url);
+    ({ adapter } = resolvePlatformAdapter(url, platformOverride));
   } catch (err) {
     return NextResponse.json({ error: err.message }, { status: 400 });
   }
 
   try {
-    const { filename, markdown, meta } = await exportBulkPostEntry(url, sid, slug, {
+    const { filename, markdown, meta } = await adapter.exportBulkPostEntry(url, session || '', slug, {
       browserCapture: Boolean(browserCapture),
       playwrightContext: null,
       listPost: listPost && typeof listPost === 'object' ? listPost : null,
     });
-    const markdownWithFrontmatter = addBulkExportFrontmatter(markdown, meta);
+    const markdownWithFrontmatter = adapter.addBulkExportFrontmatter(markdown, meta);
     return NextResponse.json({
       filename,
       markdown: markdownWithFrontmatter,
       meta,
+      platform: adapter.id,
     });
   } catch (err) {
     return NextResponse.json(
